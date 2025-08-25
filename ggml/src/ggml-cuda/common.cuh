@@ -841,6 +841,9 @@ struct ggml_cuda_graph {
     // Index to allow each cpy kernel to be aware of it's position within the graph
     // relative to other cpy nodes.
     int graph_cpynode_index = -1;
+    std::vector<cudaGraphNode_t> graph_nodes;
+    std::vector<cudaGraphNode_t> graph_dependencies;
+    bool allow_pdl = true; // whether Programmatic Dependent Launch can be used within CUDA graph 
 #endif
 };
 

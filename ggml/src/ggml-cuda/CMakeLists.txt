@@ -1,6 +1,7 @@
 cmake_minimum_required(VERSION 3.18)  # for CMAKE_CUDA_ARCHITECTURES
 
 find_package(CUDAToolkit)
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
 
 if (CUDAToolkit_FOUND)
     message(STATUS "CUDA Toolkit found")
@@ -36,32 +37,74 @@ if (CUDAToolkit_FOUND)
 
     enable_language(CUDA)
 
-    file(GLOB   GGML_HEADERS_CUDA "*.cuh")
+    set(PROCESSED_DIR "${CMAKE_CURRENT_BINARY_DIR}/cuda_processed")
+    set(PREPARE_SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/prepare_cuda_sources.py")
+    
+    file(GLOB_RECURSE ORIGINAL_SRCS "*.cu" "*.cuh")
+    foreach(src ${ORIGINAL_SRCS})
+        file(RELATIVE_PATH rel_path "${CMAKE_CURRENT_SOURCE_DIR}" "${src}")
+        set(processed "${PROCESSED_DIR}/${rel_path}")
+        list(APPEND PROCESSED_SRCS "${processed}")
+        get_filename_component(dir "${processed}" DIRECTORY)
+        add_custom_command(OUTPUT "${processed}"
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${dir}"
+            COMMAND "${Python3_EXECUTABLE}" "${PREPARE_SCRIPT}"
+                    --source-file "${src}" --output-file "${processed}"
+                    --source-dir "${CMAKE_CURRENT_SOURCE_DIR}"
+            DEPENDS "${src}" "${PREPARE_SCRIPT}"
+            COMMENT "Processing ${rel_path}")
+    endforeach()
+    
+    file(GLOB_RECURSE SUPPORT "*")
+    list(FILTER SUPPORT EXCLUDE REGEX "\\.(cu|cuh|py|md)$")
+    foreach(file ${SUPPORT})
+        if(IS_DIRECTORY "${file}")
+            continue()
+        endif()
+        file(RELATIVE_PATH rel_path "${CMAKE_CURRENT_SOURCE_DIR}" "${file}")
+        set(processed "${PROCESSED_DIR}/${rel_path}")
+        list(APPEND PROCESSED_SRCS "${processed}")
+        get_filename_component(dir "${processed}" DIRECTORY)
+        add_custom_command(OUTPUT "${processed}"
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${dir}"
+            COMMAND ${CMAKE_COMMAND} -E copy "${file}" "${processed}"
+            DEPENDS "${file}")
+    endforeach()
+    
+    add_custom_target(cuda_processed DEPENDS ${PROCESSED_SRCS})
+
+    # Build file lists from original sources, mapping to processed locations
+    set(GGML_HEADERS_CUDA)
+    set(GGML_SOURCES_CUDA)
+    foreach(processed ${PROCESSED_SRCS})
+        if(processed MATCHES "\\.cuh$")
+            list(APPEND GGML_HEADERS_CUDA "${processed}")
+        elseif(processed MATCHES "\\.cu$")
+            list(APPEND GGML_SOURCES_CUDA "${processed}")
+        endif()
+    endforeach()
     list(APPEND GGML_HEADERS_CUDA "../../include/ggml-cuda.h")
 
-    file(GLOB   GGML_SOURCES_CUDA "*.cu")
-    file(GLOB   SRCS "template-instances/fattn-mma*.cu")
-    list(APPEND GGML_SOURCES_CUDA ${SRCS})
-    file(GLOB   SRCS "template-instances/mmq*.cu")
-    list(APPEND GGML_SOURCES_CUDA ${SRCS})
-
     if (GGML_CUDA_FA_ALL_QUANTS)
-        file(GLOB   SRCS "template-instances/fattn-vec*.cu")
-        list(APPEND GGML_SOURCES_CUDA ${SRCS})
         add_compile_definitions(GGML_CUDA_FA_ALL_QUANTS)
     else()
-        file(GLOB   SRCS "template-instances/fattn-vec*q4_0-q4_0.cu")
-        list(APPEND GGML_SOURCES_CUDA ${SRCS})
-        file(GLOB   SRCS "template-instances/fattn-vec*q8_0-q8_0.cu")
-        list(APPEND GGML_SOURCES_CUDA ${SRCS})
-        file(GLOB   SRCS "template-instances/fattn-vec*f16-f16.cu")
-        list(APPEND GGML_SOURCES_CUDA ${SRCS})
+        # Remove unwanted fattn-vec files from the build
+        list(FILTER GGML_SOURCES_CUDA EXCLUDE REGEX "template-instances/fattn-vec.*\\.cu$")
+        # Add back only the specific ones we want
+        foreach(processed ${PROCESSED_SRCS})
+            if(processed MATCHES "template-instances/fattn-vec.*(q4_0-q4_0|q8_0-q8_0|f16-f16)\\.cu$")
+                list(APPEND GGML_SOURCES_CUDA "${processed}")
+            endif()
+        endforeach()
     endif()
 
     ggml_add_backend_library(ggml-cuda
                              ${GGML_HEADERS_CUDA}
                              ${GGML_SOURCES_CUDA}
                             )
+
+    add_dependencies(ggml-cuda cuda_processed)
+    target_include_directories(ggml-cuda PRIVATE "${PROCESSED_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}")
 
     add_compile_definitions(GGML_CUDA_PEER_MAX_BATCH_SIZE=${GGML_CUDA_PEER_MAX_BATCH_SIZE})
 
